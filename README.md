@@ -18,7 +18,8 @@ npm run build       # compila src/ a dist/
 
 ```
 src/
-  domain/          modelo y utilidades puras (tipos, paths, ordenamiento)
+  domain/          modelo y utilidades puras (tipos, anomalías, paths, recorrido)
+  validation/      validación de un nodo crudo (Fase 3)
   operations/      una operación de negocio por archivo (una por fase)
   index.ts         API pública del módulo
 tests/
@@ -32,7 +33,7 @@ tests/
 | ---- | -------------------- | ------ | ----------------------------------------- |
 | 1    | `getActiveLeafPaths` | ✅     | `tests/phase1.getActiveLeafPaths.test.ts` |
 | 2    | `findCategoryById`   | ✅     | `tests/phase2.findCategoryById.test.ts`   |
-| 3    | `analyzeStructure`   | ⏳     |                                           |
+| 3    | `analyzeStructure`   | ✅     | `tests/phase3.analyzeStructure.test.ts`   |
 | 4    | `moveCategory`       | ⏳     |                                           |
 
 ### Fase 1 — `getActiveLeafPaths(root): string[]`
@@ -59,6 +60,52 @@ Devuelve `{ node, path, depth, parentId, isLeaf }`.
   La detección de duplicados como anomalía corresponde a la Fase 3.
 - Corta el recorrido apenas encuentra el nodo.
 
+### Fase 3 — `analyzeStructure(input: unknown, options?): AnalysisReport`
+
+Recibe datos **no confiables** (`unknown`) y nunca lanza por datos inválidos: cada
+problema se reporta como anomalía y el recorrido sigue con el resto del árbol.
+
+```ts
+{
+  activeLeafPaths: string[];   // como la Fase 1, sólo con caminos 100 % válidos
+  totalValidNodes: number;
+  activeNodes: number;         // por su propio flag `active` (activeNodes + inactiveNodes = totalValidNodes)
+  inactiveNodes: number;
+  maxDepth: number | null;     // raíz = 0; null si no hubo ningún nodo válido
+  anomalies: Anomaly[];        // { code, severity, id, path, detail }
+  anomalyCount: number;        // total real, aunque `anomalies` se trunque
+  anomaliesTruncated: boolean;
+}
+```
+
+**Qué es un nodo válido:** un objeto con `id` entero positivo, `name` no vacío y un
+`id` que no se haya visto antes. Sólo los nodos válidos entran en los conteos y en `maxDepth`.
+
+| Código                  | Severidad      | Cuándo                                         | Qué se hace                                                       |
+| ----------------------- | -------------- | ---------------------------------------------- | ----------------------------------------------------------------- |
+| `NULL_CHILD`            | error          | hijo `null` / `undefined`                      | se ignora; `path` = path del padre                                |
+| `INVALID_NODE`          | error          | hijo que no es objeto (número, string, array)  | se ignora                                                         |
+| `INVALID_ID`            | error          | `id` no es entero positivo (sin coerción: `"2"` es inválido) | nodo inválido, **sus hijos sí se recorren**          |
+| `INVALID_NAME`          | error          | `name` vacío o no string                        | nodo inválido; en el path aparece `<sin nombre>`                  |
+| `INVALID_NAME`          | warning        | espacios extra, o contiene `/`                  | se normaliza (`trim` + colapsar espacios) y sigue siendo válido   |
+| `INVALID_ACTIVE`        | error          | `active` no booleano                            | se trata como **inactivo** (criterio conservador)                 |
+| `INVALID_SUBCATEGORIES` | warning        | `subcategories` faltante                        | se trata como hoja                                                |
+| `INVALID_SUBCATEGORIES` | error          | `subcategories` presente pero no array (incl. `null`) | no se sabe si es hoja → no aporta ruta                      |
+| `DUPLICATE_ID`          | error          | `id` ya visto en otro objeto                    | la 2ª aparición es inválida; el detalle indica el path de la 1ª   |
+| `CYCLE_DETECTED`        | error          | el objeto es ancestro de sí mismo               | no se vuelve a entrar                                             |
+| `SHARED_REFERENCE`      | error          | el mismo objeto aparece en dos ramas (no ciclo) | se recorre sólo la primera vez                                    |
+
+- **Rutas activas:** una hoja aparece sólo si ella y todos sus ancestros son activos
+  **y válidos**. Si el camino tiene un nodo inválido, el path no es confiable y se omite.
+- **Ciclo vs. referencia compartida:** `visited` (todo objeto ya recorrido) evita
+  procesar dos veces; `onPath` (ancestros del nodo actual, se limpia al salir de cada
+  subárbol con un frame `exit`) distingue un ciclo real de un objeto reutilizado. Ambos son O(1).
+- **Errores vs. warnings:** `error` = el dato se descartó o no se pudo usar;
+  `warning` = se normalizó y se siguió usando.
+- **Tope de anomalías** (`maxAnomalies`, default 1000): una rama duplicada de un millón
+  de nodos no genera un reporte gigante; `anomalyCount` conserva el total.
+  El path de una anomalía sólo se arma como string si se guarda.
+
 ## Decisiones principales
 
 - **Recorrido separado de las reglas de negocio**: `src/domain/traversal.ts` expone
@@ -71,12 +118,28 @@ Devuelve `{ node, path, depth, parentId, isLeaf }`.
   materializa al llegar a una hoja. Copiar el array en cada nodo costaba O(d²) en
   árboles degenerados (el test de 50 000 niveles bajó de ~2.6 s a ~10 ms).
 - **Tipos `readonly`** en el modelo: las operaciones no mutan la entrada.
+- **Validación separada del recorrido**: `inspectNode` valida un nodo aislado y devuelve
+  una unión discriminada (`missing` / `not-object` / `node`); lo que depende del
+  recorrido (duplicados, ciclos) vive en `analyzeStructure`.
+
+## Árboles muy profundos
+
+- Ninguna operación es recursiva: todas usan una pila explícita en el heap, así que la
+  profundidad no está limitada por el call stack de V8 (~10 000 frames). Hay tests con
+  50 000 (Fases 1–2) y 100 000 niveles (Fase 3).
+- Los paths se comparten entre hermanos (lista enlazada al padre), evitando el costo O(d²)
+  de copiar el camino en cada nodo.
+- En la Fase 3 los ciclos no pueden generar loops infinitos (`visited`) y el reporte
+  tiene tamaño acotado (`maxAnomalies`).
 
 ## Supuestos
 
 - Fases 1 y 2 reciben una estructura válida (según el enunciado); la validación
-  defensiva llega en la Fase 3.
+  defensiva está en la Fase 3.
 - El separador de path es `/`.
+- Los ids válidos son enteros positivos; no se hace coerción de tipos (`"2"` es inválido).
+- Un hijo de un nodo inválido se sigue analizando: perder un subárbol entero por un dato
+  malo del padre ocultaría más problemas de los que resuelve.
 
 ## Complejidad
 
@@ -84,5 +147,9 @@ Devuelve `{ node, path, depth, parentId, isLeaf }`.
 | -------------------- | ---------------------- | -------- |
 | `getActiveLeafPaths` | O(n + L + k log k · d) | O(n + L) |
 | `findCategoryById`   | O(n) peor caso         | O(n)     |
+| `analyzeStructure`   | O(n + L + k log k · d) | O(n + L) |
 
-n = nodos, k = hojas activas, d = profundidad, L = suma de largos de los paths devueltos.
+n = nodos, k = hojas activas, d = profundidad, L = suma de largos de los paths devueltos
+(en la Fase 3 también los de las anomalías guardadas, acotadas por `maxAnomalies`).
+`analyzeStructure` visita cada objeto una sola vez; los `Set`/`Map` de ids y referencias
+son O(1) por operación y O(n) en memoria.

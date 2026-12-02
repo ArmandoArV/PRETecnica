@@ -19,7 +19,7 @@ export const sampleStructure: Category = {
   ],
 };
 
-function buildDeepChain(depth: number): Category {
+export function buildDeepChain(depth: number): Category {
   let node: Category = {
     id: depth,
     name: `n${depth}`,
