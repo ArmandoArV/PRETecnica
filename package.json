@@ -1,0 +1,21 @@
+{
+  "name": "category-tree-domain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Capa de dominio para analizar, consultar y modificar árboles de categorías",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  }
+}
