@@ -26,6 +26,7 @@ describe("Fase 3 — analyzeStructure", () => {
         maxDepth: 2,
         anomalies: [],
         anomalyCount: 0,
+        errorCount: 0,
         anomaliesTruncated: false,
       });
     });
@@ -179,7 +180,12 @@ describe("Fase 3 — analyzeStructure", () => {
     it("trunca la lista de anomalías pero informa el total", () => {
       const report = analyzeStructure(node(1, "R", Array(50).fill(null)), { maxAnomalies: 10 });
       expect(report.anomalies).toHaveLength(10);
-      expect(report).toMatchObject({ anomalyCount: 50, anomaliesTruncated: true });
+      expect(report).toMatchObject({ anomalyCount: 50, errorCount: 50, anomaliesTruncated: true });
+    });
+
+    it("errorCount no cuenta warnings", () => {
+      const report = analyzeStructure(node(1, " R ", [null]));
+      expect(report).toMatchObject({ anomalyCount: 2, errorCount: 1 });
     });
   });
 });

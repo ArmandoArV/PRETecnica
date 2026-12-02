@@ -20,6 +20,7 @@ npm run build       # compila src/ a dist/
 src/
   domain/          modelo y utilidades puras (tipos, anomalías, paths, recorrido)
   validation/      validación de un nodo crudo (Fase 3)
+  domain/errors.ts errores de negocio tipados (Fase 4)
   operations/      una operación de negocio por archivo (una por fase)
   index.ts         API pública del módulo
 tests/
@@ -34,7 +35,9 @@ tests/
 | 1    | `getActiveLeafPaths` | ✅     | `tests/phase1.getActiveLeafPaths.test.ts` |
 | 2    | `findCategoryById`   | ✅     | `tests/phase2.findCategoryById.test.ts`   |
 | 3    | `analyzeStructure`   | ✅     | `tests/phase3.analyzeStructure.test.ts`   |
-| 4    | `moveCategory`       | ⏳     |                                           |
+| 4    | `moveCategory`       | ✅     | `tests/phase4.moveCategory.test.ts`       |
+
+**Última fase estable: Fase 4.**
 
 ### Fase 1 — `getActiveLeafPaths(root): string[]`
 
@@ -74,6 +77,7 @@ problema se reporta como anomalía y el recorrido sigue con el resto del árbol.
   maxDepth: number | null;     // raíz = 0; null si no hubo ningún nodo válido
   anomalies: Anomaly[];        // { code, severity, id, path, detail }
   anomalyCount: number;        // total real, aunque `anomalies` se trunque
+  errorCount: number;          // cuántas de ellas son `error` (lo usa la Fase 4)
   anomaliesTruncated: boolean;
 }
 ```
@@ -106,6 +110,41 @@ problema se reporta como anomalía y el recorrido sigue con el resto del árbol.
   de nodos no genera un reporte gigante; `anomalyCount` conserva el total.
   El path de una anomalía sólo se arma como string si se guarda.
 
+### Fase 4 — `moveCategory(structure, categoryId, newParentId): Category`
+
+Devuelve un **árbol nuevo** con la categoría (y todo su subárbol) al final de
+`subcategories` del nuevo padre. La entrada no se modifica.
+
+Validaciones, en este orden (cada una lanza un `DomainError` con `code` estable):
+
+| Error                           | `code`                        | Cuándo                                                  |
+| ------------------------------- | ----------------------------- | ------------------------------------------------------- |
+| `InvalidArgumentError`          | `INVALID_ARGUMENT`            | `categoryId` / `newParentId` no son enteros positivos   |
+| `InvalidStructureError`         | `INVALID_STRUCTURE`           | la estructura tiene anomalías de severidad `error`      |
+| `CategoryNotFoundError`         | `CATEGORY_NOT_FOUND`          | no existe la categoría a mover                          |
+| `CannotMoveRootError`           | `CANNOT_MOVE_ROOT`            | la categoría es la raíz                                 |
+| `ParentNotFoundError`           | `PARENT_NOT_FOUND`            | no existe el padre destino                              |
+| `CannotMoveIntoDescendantError` | `CANNOT_MOVE_INTO_DESCENDANT` | el destino es la propia categoría o un descendiente     |
+
+- **Estructura inválida → se rechaza entera.** Se reutiliza `analyzeStructure`: con
+  cualquier anomalía `error` la operación no es segura (con ids duplicados el destino es
+  ambiguo; con ciclos no existe una copia finita; escribir sobre datos corruptos los
+  propaga). `InvalidStructureError` incluye `errorCount` y las anomalías para diagnosticar.
+  Los **warnings no bloquean** (nombres con espacios, `subcategories` faltante); los
+  nodos que no se tocan conservan sus datos originales.
+- **Inmutabilidad con structural sharing:** sólo se copian los nodos en los caminos
+  raíz → padre anterior y raíz → padre nuevo. Todo lo demás, incluido el subárbol
+  movido, se comparte por referencia. Los tests mueven sobre un árbol `Object.freeze`
+  profundo (cualquier mutación lanzaría) y verifican qué referencias se comparten.
+- **Descendiente:** se indexa `id → { node, parent }` y se sube desde el destino hasta la
+  raíz; si se pasa por la categoría a mover, el movimiento crearía un ciclo.
+- Mover al **mismo padre** es válido y deja la categoría al final (reordenar).
+- Mover bajo un padre **inactivo** está permitido: el enunciado no lo prohíbe; la
+  categoría quedará fuera de `getActiveLeafPaths` por la regla de ancestros.
+- **Errores como clases:** `DomainError` (abstracta) + una subclase por caso. Se puede
+  usar `instanceof` o `code`; una capa HTTP mapearía `*_NOT_FOUND` → 404,
+  `INVALID_ARGUMENT` → 400 y el resto → 409/422.
+
 ## Decisiones principales
 
 - **Recorrido separado de las reglas de negocio**: `src/domain/traversal.ts` expone
@@ -125,8 +164,10 @@ problema se reporta como anomalía y el recorrido sigue con el resto del árbol.
 ## Árboles muy profundos
 
 - Ninguna operación es recursiva: todas usan una pila explícita en el heap, así que la
-  profundidad no está limitada por el call stack de V8 (~10 000 frames). Hay tests con
-  50 000 (Fases 1–2) y 100 000 niveles (Fase 3).
+  profundidad no está limitada por el call stack de V8 (del orden de 10 000 frames con la
+  configuración por defecto). Hay tests con 50 000 (Fases 1, 2 y 4) y 100 000 niveles (Fase 3).
+- En la Fase 4 el árbol nuevo se construye subiendo por el índice de padres (sin recursión)
+  y sólo copia O(d) nodos.
 - Los paths se comparten entre hermanos (lista enlazada al padre), evitando el costo O(d²)
   de copiar el camino en cada nodo.
 - En la Fase 3 los ciclos no pueden generar loops infinitos (`visited`) y el reporte
@@ -148,8 +189,13 @@ problema se reporta como anomalía y el recorrido sigue con el resto del árbol.
 | `getActiveLeafPaths` | O(n + L + k log k · d) | O(n + L) |
 | `findCategoryById`   | O(n) peor caso         | O(n)     |
 | `analyzeStructure`   | O(n + L + k log k · d) | O(n + L) |
+| `moveCategory`       | O(n + d · w)           | O(n)     |
 
 n = nodos, k = hojas activas, d = profundidad, L = suma de largos de los paths devueltos
 (en la Fase 3 también los de las anomalías guardadas, acotadas por `maxAnomalies`).
 `analyzeStructure` visita cada objeto una sola vez; los `Set`/`Map` de ids y referencias
 son O(1) por operación y O(n) en memoria.
+`moveCategory`: O(n) para validar e indexar; reconstruir copia los O(d) nodos de los dos
+caminos y busca cada hijo entre sus hermanos (w = cantidad máxima de hijos de un nodo).
+La validación completa es el costo dominante; si se hicieran muchos movimientos sobre el
+mismo árbol, se validaría/indexaría una vez y se reutilizaría el índice.

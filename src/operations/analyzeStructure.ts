@@ -19,6 +19,8 @@ export interface AnalysisReport {
   readonly anomalies: Anomaly[];
   /** Total detectado, aunque `anomalies` se haya truncado. */
   readonly anomalyCount: number;
+  /** Anomalías con severidad `error` (también exacto aunque se trunque la lista). */
+  readonly errorCount: number;
   readonly anomaliesTruncated: boolean;
 }
 
@@ -44,11 +46,13 @@ type Frame =
 class AnomalyCollector {
   readonly items: Anomaly[] = [];
   count = 0;
+  errorCount = 0;
 
   constructor(private readonly limit: number) {}
 
   add(code: AnomalyCode, severity: Severity, id: number | null, path: PathNode | null, detail: string): void {
     this.count++;
+    if (severity === "error") this.errorCount++;
     if (this.items.length >= this.limit) return;
     // el path se materializa sólo si la anomalía se guarda
     this.items.push({ code, severity, id, path: path ? joinPath(toSegments(path)) : null, detail });
@@ -151,6 +155,7 @@ export function analyzeStructure(input: unknown, options: AnalyzeOptions = {}): 
     maxDepth,
     anomalies: anomalies.items,
     anomalyCount: anomalies.count,
+    errorCount: anomalies.errorCount,
     anomaliesTruncated: anomalies.count > anomalies.items.length,
   };
 }
